@@ -2,43 +2,79 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useCartStore } from '@/store/cartStore';
 import {
   AUTH_TOKEN_KEY,
   createOrder,
   CreatedOrder,
-  payOrder,
+  createVnpayPayment,
+  canPayOrder,
+  getMyOrders,
 } from '@/lib/api';
 
 const formatPrice = (price: number) =>
   new Intl.NumberFormat('vi-VN').format(price) + 'đ';
 
-export default function CheckoutPage() {
+function CheckoutContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const resumeCode = searchParams.get('order');
   const items = useCartStore((state) => state.items);
   const totalPrice = useCartStore((state) => state.totalPrice());
   const clearCart = useCartStore((state) => state.clearCart);
   const [token, setToken] = useState('');
   const [order, setOrder] = useState<CreatedOrder | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<'CARD' | 'WALLET'>('CARD');
-  const [paymentStatus, setPaymentStatus] = useState<'PAID' | null>(null);
+  const [promoCode, setPromoCode] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [loadingOrder, setLoadingOrder] = useState(false);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    let active = true;
+    const timer = window.setTimeout(async () => {
       const savedToken = window.sessionStorage.getItem(AUTH_TOKEN_KEY);
       if (!savedToken) {
-        router.replace('/login?next=/checkout');
+        const nextPath = resumeCode === null
+          ? '/checkout'
+          : `/checkout?order=${encodeURIComponent(resumeCode)}`;
+        router.replace(`/login?next=${encodeURIComponent(nextPath)}`);
         return;
       }
       setToken(savedToken);
+      setOrder(null);
+      setError('');
+      if (resumeCode === null) {
+        setLoadingOrder(false);
+        return;
+      }
+      setLoadingOrder(true);
+      try {
+        const orders = await getMyOrders(savedToken);
+        if (!active) return;
+        const existingOrder = orders.find((item) => item.code === resumeCode);
+        if (!existingOrder) {
+          throw new Error('Không tìm thấy đơn hàng của bạn.');
+        }
+        if (!canPayOrder(existingOrder)) {
+          throw new Error('Đơn hàng không còn đủ điều kiện thanh toán tiếp. Vui lòng kiểm tra lịch sử đơn hàng.');
+        }
+        setOrder(existingOrder);
+      } catch (loadError) {
+        if (active) {
+          setError(loadError instanceof Error ? loadError.message : 'Không thể tải đơn hàng.');
+        }
+      } finally {
+        if (active) setLoadingOrder(false);
+      }
     }, 0);
 
-    return () => window.clearTimeout(timer);
-  }, [router]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [resumeCode, router]);
 
   async function handleCreateOrder() {
     setError('');
@@ -52,9 +88,11 @@ export default function CheckoutPage() {
           toppings: item.toppings,
           quantity: item.quantity,
         })),
+        promoCode.trim() || undefined,
       );
       setOrder(createdOrder);
       clearCart();
+      router.replace(`/checkout?order=${encodeURIComponent(createdOrder.code)}`);
     } catch (submitError) {
       setError(
         submitError instanceof Error
@@ -69,15 +107,10 @@ export default function CheckoutPage() {
   async function handlePayment() {
     if (!order) return;
     setError('');
-    setPaymentStatus(null);
     setSubmitting(true);
     try {
-      const result = await payOrder(token, order.code, paymentMethod);
-      if (result.status === 'PAID') {
-        setPaymentStatus('PAID');
-      } else {
-        setError(result.reason || 'Thanh toán không thành công.');
-      }
+      const { paymentUrl } = await createVnpayPayment(token, order.code);
+      window.location.href = paymentUrl;
     } catch (submitError) {
       setError(
         submitError instanceof Error
@@ -89,10 +122,10 @@ export default function CheckoutPage() {
     }
   }
 
-  if (!token) {
+  if (!token || loadingOrder || (resumeCode !== null && order?.code !== resumeCode && !error)) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-gray-50">
-        Đang kiểm tra đăng nhập...
+        {!token ? 'Đang kiểm tra đăng nhập...' : 'Đang tải đơn hàng...'}
       </main>
     );
   }
@@ -100,18 +133,14 @@ export default function CheckoutPage() {
   return (
     <main className="min-h-screen bg-gray-50 px-4 py-10">
       <section className="mx-auto max-w-lg rounded-2xl bg-white p-6 shadow-sm">
-        <Link href="/cart" className="text-sm font-medium text-amber-700 hover:underline">
-          ← Quay lại giỏ hàng
+        <Link href={resumeCode === null ? '/cart' : '/orders'} className="text-sm font-medium text-amber-700 hover:underline">
+          {resumeCode === null ? '← Quay lại giỏ hàng' : '← Quay lại lịch sử đơn hàng'}
         </Link>
         <h1 className="mt-4 text-2xl font-bold text-gray-900">
-          {paymentStatus === 'PAID'
-            ? 'Đặt hàng thành công'
-            : order
-              ? 'Thanh toán đơn hàng'
-              : 'Xác nhận đơn hàng'}
+          {order || resumeCode !== null ? 'Thanh toán đơn hàng' : 'Xác nhận đơn hàng'}
         </h1>
 
-        {!order && items.length === 0 && (
+        {!order && resumeCode === null && items.length === 0 && (
           <div className="mt-6">
             <p className="text-gray-600">Giỏ hàng đang trống.</p>
             <Link href="/" className="mt-3 inline-block font-semibold text-amber-700 hover:underline">
@@ -120,7 +149,7 @@ export default function CheckoutPage() {
           </div>
         )}
 
-        {!order && items.length > 0 && (
+        {!order && resumeCode === null && items.length > 0 && (
           <>
             <div className="mt-6 space-y-3">
               {items.map((item) => (
@@ -148,6 +177,20 @@ export default function CheckoutPage() {
               <span>Tạm tính</span>
               <span className="text-amber-700">{formatPrice(totalPrice)}</span>
             </div>
+            <label className="mt-5 block text-sm font-medium text-gray-700">
+              Mã khuyến mãi
+              <input
+                type="text"
+                value={promoCode}
+                onChange={(event) => setPromoCode(event.target.value.toUpperCase())}
+                placeholder="Ví dụ: WELCOME10"
+                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 uppercase outline-none focus:border-amber-600"
+                maxLength={50}
+              />
+              <span className="mt-1 block text-xs font-normal text-gray-500">
+                Mã sẽ được kiểm tra khi bạn xác nhận đơn hàng.
+              </span>
+            </label>
             <button
               type="button"
               onClick={handleCreateOrder}
@@ -159,39 +202,7 @@ export default function CheckoutPage() {
           </>
         )}
 
-        {order && paymentStatus === 'PAID' && (
-          <div role="status" className="mt-6 rounded-xl border border-green-200 bg-green-50 p-5 text-center">
-            <div
-              aria-hidden="true"
-              className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-green-600 text-2xl font-bold text-white"
-            >
-              ✓
-            </div>
-            <h2 className="mt-4 text-xl font-bold text-green-800">
-              Thanh toán thành công
-            </h2>
-            <div className="mt-5 rounded-lg bg-white p-4">
-              <p className="text-sm text-gray-500">Mã đơn</p>
-              <p className="mt-1 text-2xl font-bold tracking-wide text-gray-900">
-                {order.code}
-              </p>
-              <p className="mt-3 text-sm text-gray-700">
-                Trạng thái: <strong className="text-green-700">Đã thanh toán</strong>
-              </p>
-            </div>
-            <p className="mt-5 font-medium text-gray-800">
-              Vui lòng tới quầy để lấy nước.
-            </p>
-            <Link
-              href="/"
-              className="mt-5 inline-block rounded-lg bg-amber-600 px-5 py-3 font-semibold text-white hover:bg-amber-700"
-            >
-              Về trang menu
-            </Link>
-          </div>
-        )}
-
-        {order && !paymentStatus && (
+        {order && (
           <div className="mt-6 space-y-4">
             <p className="text-gray-700">
               Mã đơn: <strong>{order.code}</strong>
@@ -199,26 +210,19 @@ export default function CheckoutPage() {
             <p className="text-gray-700">
               Tổng tiền: <strong>{formatPrice(order.total)}</strong>
             </p>
-            <label className="block text-sm font-medium text-gray-700">
-              Phương thức thanh toán
-              <select
-                value={paymentMethod}
-                onChange={(event) =>
-                  setPaymentMethod(event.target.value as 'CARD' | 'WALLET')
-                }
-                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2"
-              >
-                <option value="CARD">Thẻ</option>
-                <option value="WALLET">Ví</option>
-              </select>
-            </label>
+            <p className="text-sm font-medium text-gray-700">
+              Phương thức thanh toán: VNPAY (ATM, QR, thẻ quốc tế)
+            </p>
+            <p className="text-xs text-gray-500">
+              Bạn sẽ được chuyển sang cổng thanh toán VNPAY để hoàn tất.
+            </p>
             <button
               type="button"
               onClick={handlePayment}
               disabled={submitting}
               className="w-full rounded-lg bg-amber-600 py-3 font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
             >
-              {submitting ? 'Đang thanh toán...' : 'Thanh toán'}
+              {submitting ? 'Đang chuyển sang VNPAY...' : 'Thanh toán qua VNPAY'}
             </button>
           </div>
         )}
@@ -230,5 +234,17 @@ export default function CheckoutPage() {
         )}
       </section>
     </main>
+  );
+}
+
+export default function CheckoutPage() {
+  return (
+    <Suspense fallback={
+      <main className="flex min-h-screen items-center justify-center bg-gray-50">
+        Đang tải trang thanh toán...
+      </main>
+    }>
+      <CheckoutContent />
+    </Suspense>
   );
 }

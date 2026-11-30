@@ -13,21 +13,84 @@ enum ProductCategory {
   smoothie
   other
 }
-enum PromotionType {
-  PERCENT
-  FIXED
-}
 
 model Product {
   id        Int             @id @default(autoincrement())
   name      String
   price     Float
   imageUrl  String
-  stock     Int             @default(0)
+  stock     Int             @default(0) @ignore
   category  ProductCategory @default(other)
-  version   Int             @default(1) // Dành cho Task 10c (Optimistic Locking)
+  version   Int             @default(1)
   items     OrderItem[]
+  recipes   ProductRecipe[]
   createdAt DateTime        @default(now())
+}
+
+enum IngredientUnit {
+  g
+  ml
+}
+
+model Ingredient {
+  id           Int                 @id @default(autoincrement())
+  name         String              @unique
+  unit         IngredientUnit
+  stock        Decimal             @default(0) @db.Decimal(14, 3)
+  recipeItems  RecipeIngredient[]
+  toppingItems ToppingIngredient[]
+  reservations OrderIngredient[]
+}
+
+model ProductRecipe {
+  id          Int                @id @default(autoincrement())
+  productId   Int
+  product     Product            @relation(fields: [productId], references: [id], onDelete: Cascade)
+  size        String
+  ingredients RecipeIngredient[]
+
+  @@unique([productId, size])
+}
+
+model RecipeIngredient {
+  recipeId     Int
+  recipe       ProductRecipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  ingredientId Int
+  ingredient   Ingredient    @relation(fields: [ingredientId], references: [id])
+  quantity     Decimal       @db.Decimal(14, 3)
+
+  @@id([recipeId, ingredientId])
+}
+
+model Topping {
+  code        String              @id
+  name        String
+  ingredients ToppingIngredient[]
+}
+
+model ToppingIngredient {
+  toppingCode  String
+  topping      Topping    @relation(fields: [toppingCode], references: [code], onDelete: Cascade)
+  ingredientId Int
+  ingredient   Ingredient @relation(fields: [ingredientId], references: [id])
+  quantity     Decimal    @db.Decimal(14, 3)
+
+  @@id([toppingCode, ingredientId])
+}
+
+model OrderIngredient {
+  orderId      Int
+  order        Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  ingredientId Int
+  ingredient   Ingredient @relation(fields: [ingredientId], references: [id])
+  quantity     Decimal    @db.Decimal(14, 3)
+
+  @@id([orderId, ingredientId])
+}
+
+enum UserRole {
+  CUSTOMER
+  STAFF
 }
 
 model User {
@@ -35,8 +98,20 @@ model User {
   email         String   @unique
   passwordHash  String
   loyaltyPoints Int      @default(0)
+  role          UserRole @default(CUSTOMER)
   orders        Order[]
   createdAt     DateTime @default(now())
+}
+
+model Promotion {
+  id              Int       @id @default(autoincrement())
+  code            String    @unique
+  discountPercent Float
+  minOrderAmount  Float     @default(0)
+  startsAt        DateTime  @default(now())
+  expiresAt       DateTime?
+  active          Boolean   @default(true)
+  createdAt       DateTime  @default(now())
 }
 
 enum OrderStatus {
@@ -50,14 +125,15 @@ enum OrderStatus {
 }
 
 model Order {
-  id        Int         @id @default(autoincrement())
-  userId    Int
-  user      User        @relation(fields: [userId], references: [id])
-  status    OrderStatus @default(PENDING)
-  total     Float
-  items     OrderItem[]
-  payments  Payment[]
-  createdAt DateTime    @default(now())
+  id          Int               @id @default(autoincrement())
+  userId      Int
+  user        User              @relation(fields: [userId], references: [id])
+  status      OrderStatus       @default(PENDING)
+  total       Float
+  items       OrderItem[]
+  payments    Payment[]
+  ingredients OrderIngredient[]
+  createdAt   DateTime          @default(now())
 }
 
 model OrderItem {
@@ -79,15 +155,11 @@ model Payment {
   idempotencyKey String   @unique
   amount         Float
   method         String
+  status         String   @default("PAID")
+  transactionId  String?
+  gatewayUrl     String?
+  reason         String?
+  loyaltyApplied Boolean  @default(false)
+  refundedAt     DateTime?
   createdAt      DateTime @default(now())
-}
-model Promotion {
-  id        Int           @id @default(autoincrement())
-  code      String        @unique
-  type      PromotionType
-  value     Float
-  minOrder  Float         @default(0)
-  expiresAt DateTime
-  active    Boolean       @default(true)
-  createdAt DateTime      @default(now())
 }

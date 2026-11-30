@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
-import { OrderStateService } from './order.state.service';
-import { InvalidTransitionError } from './order-state.error';
+import { OrderStateService } from '../src/orders/order.state.service';
+import { InvalidTransitionError } from '../src/orders/order-state.error';
 
 describe('OrderStateService', () => {
   let service: OrderStateService;
@@ -12,6 +12,16 @@ describe('OrderStateService', () => {
   // 1. Test case hợp lệ
   it('cho phép chuyển từ PENDING sang PAID', () => {
     expect(() => service.assertTransition('PENDING', 'PAID')).not.toThrow();
+  });
+
+  it('allows PAID to enter PREPARING', () => {
+    expect(() => service.assertTransition('PAID', 'PREPARING')).not.toThrow();
+  });
+
+  it('does not cancel an order that is already PREPARING', () => {
+    expect(() => service.assertTransition('PREPARING', 'CANCELLED')).toThrow(
+      InvalidTransitionError,
+    );
   });
 
   // 2. Test 3 case KHÔNG hợp lệ

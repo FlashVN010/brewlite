@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calcLineTotal } from './pricing';
+import { calcLineTotal } from '../src/lib/pricing';
 
 const product = {
   id: 1,
