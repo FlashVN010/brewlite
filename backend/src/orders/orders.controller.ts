@@ -4,6 +4,8 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Param,
+  ParseIntPipe,
   Post,
   Request,
   UseGuards,
@@ -25,6 +27,32 @@ export class OrdersController {
   @Get('me')
   async findMyOrders(@Request() req: AuthenticatedRequest) {
     return this.ordersService.findMyOrders(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('staff')
+  async findStaffOrders(@Request() req: AuthenticatedRequest) {
+    return this.ordersService.findStaffOrders(req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/prepare')
+  @HttpCode(HttpStatus.OK)
+  async prepare(
+    @Param('id', ParseIntPipe) orderId: number,
+    @Request() req: AuthenticatedRequest,
+  ) {
+    return this.ordersService.startPreparing(orderId, req.user.sub);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/cancel')
+  @HttpCode(HttpStatus.OK)
+  async cancel(
+    @Param('id', ParseIntPipe) orderId: number,
+    @Request() req: AuthenticatedRequest,
+  ) {
+    return this.ordersService.cancelMyOrder(orderId, req.user.sub);
   }
 
   // Gắn JwtAuthGuard từ Task 7 để bảo vệ route

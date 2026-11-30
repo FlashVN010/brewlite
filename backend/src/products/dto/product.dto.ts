@@ -7,6 +7,5 @@ export class ProductDto {
   name: string;
   price: number;
   imageUrl: string;
-  stock: number;
   category: ProductCategory;
 }

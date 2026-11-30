@@ -95,6 +95,76 @@ docker compose exec backend npx prisma db seed
 
 Seed chạy lặp lại được, không tạo dữ liệu trùng.
 
+Seed có nguyên liệu, công thức S/M/L và topping **minh họa**, không phải định lượng thực tế.
+Chạy lại seed không nạp lại tồn kho hoặc ghi đè công thức đã có.
+
+Menu mẫu có 6 sản phẩm, gồm Latte (45.000đ) và Trà sữa (40.000đ).
+Hai sản phẩm này dùng lại ảnh minh họa có sẵn. Bấm vào bất kỳ vị trí nào
+trên thẻ sản phẩm để mở trang chi tiết và chọn size/topping.
+Trang chủ có banner BrewLite với nút “Khám phá menu” dẫn xuống danh sách đồ uống.
+Thanh đầu trang nhóm icon giỏ hàng sát nút tài khoản: chưa đăng nhập hiện
+“Đăng nhập”, đăng nhập xong trở lại menu và hiện “Lịch sử” để mở đơn hàng đã đặt.
+Thêm vào giỏ hiển thị thông báo dấu tick giữa màn hình, tự ẩn sau 2 giây.
+Nếu thêm tiếp khi thông báo đang hiện, thời gian hiển thị được tính lại.
+
+Ứng dụng chỉ thanh toán qua VNPAY. Checkout gọi `POST /payments/vnpay/create`
+để chuyển sang cổng VNPAY; kết quả được kiểm tra tại `/checkout/vnpay-return`.
+Không còn lựa chọn Thẻ/Ví giả lập hoặc API thanh toán giả lập `POST /payments`.
+Seed chỉ nạp tài khoản, sản phẩm, nguyên liệu, công thức, topping và khuyến mãi;
+không tạo thêm đơn hay giao dịch giả lập, không xóa đơn/thanh toán cũ.
+
+Backend cần `VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET`, `VNPAY_RETURN_URL` hợp lệ.
+`VNPAY_URL` mặc định là cổng sandbox; dùng thông tin merchant do VNPAY cấp,
+không dùng các giá trị placeholder. Không commit khóa bí mật vào Git.
+
+Sau khi tạo đơn, URL thanh toán giữ mã đơn để tải lại khi refresh. Khi mở lại
+ứng dụng, đăng nhập và vào lịch sử chọn “Thanh toán tiếp” cho đơn chờ thanh toán
+hoặc thanh toán thất bại. Trang thanh toán tải đơn của tài khoản hiện tại, giữ
+nguyên tổng tiền đã giảm giá và không tạo đơn hay trừ nguyên liệu thêm lần nữa.
+Đơn đã thanh toán hoặc đã hủy không được tiếp tục thanh toán qua nút này.
+Nếu có đúng một giao dịch VNPAY `PENDING`, “Thanh toán tiếp” mở lại URL của
+**cùng giao dịch**, giữ nguyên mã tham chiếu và thời hạn; không tạo payment mới.
+URL được lưu ở `Payment.gatewayUrl` (cần chạy migration mới trước khi khởi động backend).
+Giao dịch cũ chưa có URL được dựng lại theo mã tham chiếu và thời gian khởi tạo.
+
+Trong lịch sử, khách có thể xác nhận “Hủy đơn” khi đơn đang chờ thanh toán
+hoặc thanh toán thất bại. Đơn VNPAY `PAID` chưa được pha chế (và giao dịch
+Thẻ/Ví giả lập **đã tồn tại từ trước**) có nút “Hủy đơn”:
+ghi nhận `Payment.status = REFUNDED`, thời điểm hoàn tiền,
+thu hồi điểm đã cộng và hoàn đúng nguyên liệu đã giữ. Tất cả cùng transaction
+với trạng thái `CANCELLED`, không hoàn tiền/kho hoặc trừ điểm lần nữa khi gửi lại.
+API `POST /orders/:id/cancel` yêu cầu JWT và kiểm tra chủ đơn; không hủy đơn
+đang pha chế/sẵn sàng/hoàn tất. Chỉ cho phép hoàn khi có đúng một giao dịch
+`PAID` khớp tổng tiền và không có giao dịch `PENDING`.
+**Đây là hoàn tiền mô phỏng cho bài tập, không gọi API Refund VNPAY và không
+trả tiền về ngân hàng.** Giao diện dùng nhãn “Hủy đơn”;
+nhãn này không có nghĩa là đã gọi API hoàn tiền của VNPAY.
+Không dùng luồng hoàn tiền mô phỏng cho giao dịch tiền thật; cần tích hợp
+API Refund và đối soát VNPAY trước khi triển khai thực tế.
+
+Sau khi deploy migration và chạy lại seed, `demo@brewlite.vn` có quyền `STAFF`;
+khách đăng ký mới mặc định `CUSTOMER`. Tài khoản demo vào “Lịch sử” → “Quản lý đơn”
+(`/staff/orders`), bấm “Bắt đầu pha chế” để chuyển `PAID` → `PREPARING`.
+API `GET /orders/staff` và `POST /orders/:id/prepare` kiểm tra quyền trong database.
+Nếu khách hủy và nhân viên bắt đầu pha chế cùng lúc, chỉ một thao tác thành công.
+Chỉ dùng tài khoản/mật khẩu mẫu trên database thử nghiệm, không seed production.
+
+Khi tạo URL VNPAY, hệ thống lưu giao dịch `PENDING` và chặn hủy trong lúc
+chưa có kết quả. Callback cập nhật giao dịch đó thành công/thất bại.
+Nếu đóng trang trước khi nhận callback, khách vào lịch sử chọn “Kiểm tra thanh toán”.
+API `POST /payments/vnpay/reconcile` yêu cầu JWT/chủ đơn, gọi QueryDr của VNPAY,
+kiểm tra chữ ký, merchant, mã giao dịch và số tiền trước khi cập nhật.
+QueryDr xác nhận thành công → `PAID`, cộng điểm một lần; xác nhận giao dịch lỗi
+→ `PAYMENT_FAILED`, cho phép hủy hoặc tạo lượt thanh toán mới.
+Lượt cũ đã hết hạn không được gia hạn hay thay bằng giao dịch khác khi chưa
+xác nhận kết quả. Timeout, chưa hoàn tất, không tìm thấy giao dịch hoặc chữ ký
+không hợp lệ đều giữ nguyên trạng thái, không tự hoàn kho.
+VNPAY có giới hạn truy vấn cùng giao dịch trong 5 phút; lỗi được hiển thị để thử lại sau.
+`VNPAY_API_URL` có thể cấu hình URL QueryDr; mặc định dùng
+`/merchant_webapi/api/transaction` trên cùng máy chủ với `VNPAY_URL`.
+Chỉ dùng merchant sandbox hợp lệ khi thử nghiệm; không cần cấu hình IPN public
+để dùng đối soát chủ động.
+
 ### Bước 5: Sử dụng
 
 - Frontend: http://localhost:3000
@@ -147,6 +217,7 @@ NEXT_PUBLIC_API_URL=http://localhost:3001
 ```bash
 cd backend
 npx prisma migrate deploy
+npx prisma generate
 npx prisma db seed
 ```
 
@@ -166,14 +237,49 @@ npm run dev
 
 Backend đã bật CORS cho `http://localhost:3000`.
 
-### Chạy test backend
+Chỉ báo development “N” của Next.js được ẩn bằng `devIndicators: false`.
+Lỗi biên dịch và runtime vẫn được hiển thị bình thường.
+
+### Chạy test
+
+Các file test được gom vào `backend/test/` và `frontend/test/`,
+không đặt chung với mã nguồn trong `src/`. Test e2e backend cần PostgreSQL
+và biến môi trường backend đã cấu hình.
 
 ```bash
 cd backend
 npm test
 ```
 
+Chỉ chạy unit test backend (không cần DB):
+
+```bash
+npm test -- --testPathIgnorePatterns=e2e-spec
+```
+
+Chạy test frontend từ thư mục gốc:
+
+```bash
+cd frontend
+npm test
+```
+
 ## Làm việc với CSDL (Prisma)
+
+API sản phẩm không còn trả `stock`. Kho được quản lý bằng `Ingredient.stock`
+(g/ml); đặt hàng trừ tổng nguyên liệu của mọi size/topping trong một transaction
+và lưu định lượng vào `OrderIngredient`. Thiếu công thức sẽ bị từ chối, không bỏ qua kiểm tra kho.
+
+Khuyến mãi dùng `discountPercent`, `minOrderAmount`, `startsAt`, `expiresAt`
+(có thể null). Migration mới giữ dữ liệu tồn kho ly cũ nhưng code không dùng nó.
+Nếu có khuyến mãi `FIXED`, migration dừng để bạn chuyển sang phần trăm đã được
+phê duyệt trước, không tự đổi giá trị tiền sang phần trăm.
+
+Kết quả thanh toán và idempotency được lưu trong `Payment`, không còn TTL 24 giờ.
+Migration chuyển kết quả cũ từ `IdempotencyRecord` trước khi bỏ bảng;
+Các bản ghi không nhất quán sẽ làm migration dừng để kiểm tra, không tự bỏ dữ liệu.
+VNPAY lưu khóa `vnpay:<vnp_TxnRef>`; callback lặp không tạo giao dịch hoặc cộng
+điểm thêm lần nữa. API mô phỏng dùng header `Idempotency-Key` đã được bỏ.
 
 Khi sửa `backend/prisma/schema.prisma`, tạo migration mới:
 

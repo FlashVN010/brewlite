@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
-import { ProductsService } from './products.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { ProductsService } from '../src/products/products.service';
 
 describe('ProductsService', () => {
   let service: ProductsService;
@@ -50,7 +50,6 @@ describe('ProductsService', () => {
       name: 'Americano',
       price: 40000,
       imageUrl: '/images/americano.jpg',
-      stock: 80,
       category: 'coffee',
     };
     prisma.product.findUnique.mockResolvedValue(product);

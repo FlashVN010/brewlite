@@ -6,7 +6,11 @@ const formatPrice = (price: number) => new Intl.NumberFormat('vi-VN').format(pri
 
 export function ProductCard({ product }: { product: Product }) {
   return (
-    <div className="bg-white rounded-xl overflow-hidden shadow-sm hover:shadow-md transition">
+    <Link
+      href={`/products/${product.id}`}
+      aria-label={`Xem chi tiết ${product.name}`}
+      className="group block bg-white rounded-xl overflow-hidden shadow-sm hover:shadow-md transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600"
+    >
       <div className="relative aspect-square">
         <Image
           src={product.imageUrl}
@@ -21,13 +25,12 @@ export function ProductCard({ product }: { product: Product }) {
         <h3 className="font-semibold text-gray-900 line-clamp-1">{product.name}</h3>
         <p className="text-amber-700 font-bold mt-1">{formatPrice(product.price)}</p>
 
-        <Link
-          href={`/products/${product.id}`}
-          className="mt-3 inline-block text-sm text-amber-600 font-medium hover:underline"
+        <span
+          className="mt-3 inline-block text-sm text-amber-600 font-medium group-hover:underline"
         >
           Xem chi tiết
-        </Link>
+        </span>
       </div>
-    </div>
+    </Link>
   );
 }

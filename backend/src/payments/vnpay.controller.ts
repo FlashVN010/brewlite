@@ -30,6 +30,12 @@ export class VnpayController {
     );
   }
 
+  @UseGuards(JwtAuthGuard)
+  @Post('reconcile')
+  reconcile(@Body() dto: CreateVnpayPaymentDto, @Req() req: AuthenticatedRequest) {
+    return this.vnpayPayments.reconcilePayment(req.user.sub, dto.orderId, clientIp(req));
+  }
+
   /** IPN URL: khai báo với VNPAY. Cần domain public có SSL. */
   @Get('ipn')
   ipn(@Query() query: Record<string, unknown>) {

@@ -67,18 +67,120 @@ export class VnpayPaymentService {
       );
     }
 
-    // vnp_TxnRef không được trùng trong ngày, nên mỗi lần thử thanh toán
-    // dùng một mã mới: <orderId>T<timestamp>
-    const txnRef = `${order.id}T${Date.now()}`;
-    const paymentUrl = this.vnpay.buildPaymentUrl({
-      txnRef,
-      amount: order.total,
-      orderInfo: `Thanh toan don hang ${orderCode}`,
-      ipAddr,
-      bankCode,
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.order.updateMany({
+        where: { id: order.id, status: order.status },
+        data: { status: order.status },
+      });
+      if (updated.count === 0) {
+        throw new ConflictException('Trạng thái đơn đã thay đổi, không thể thanh toán');
+      }
+      const active = await tx.payment.findMany({
+        where: { orderId: order.id, status: { in: ['PENDING', 'PAID'] } },
+      });
+      if (active.some((payment) => payment.status === 'PAID') || active.length > 1) {
+        throw new ConflictException('Đơn đã thanh toán hoặc có nhiều giao dịch đang chờ; vui lòng kiểm tra thanh toán.');
+      }
+      const pending = active[0];
+      if (pending) {
+        if (pending.method !== 'VNPAY' || pending.amount !== order.total) {
+          throw new ConflictException('Giao dịch đang chờ không hợp lệ, vui lòng liên hệ quán.');
+        }
+        const startedAt = this.attemptStartedAt(pending.idempotencyKey);
+        const paymentUrl = pending.gatewayUrl ?? this.vnpay.buildPaymentUrl({
+          txnRef: pending.idempotencyKey.slice('vnpay:'.length),
+          amount: pending.amount,
+          orderInfo: `Thanh toan don hang ${orderCode}`,
+          ipAddr,
+          now: startedAt,
+        });
+        const expiresAt = new URL(paymentUrl).searchParams.get('vnp_ExpireDate');
+        if (!expiresAt || expiresAt <= VnpayService.formatDate(new Date())) {
+          throw new ConflictException('Lượt thanh toán đã hết hạn. Hãy chọn Kiểm tra thanh toán trong lịch sử trước khi hủy hoặc thanh toán lại.');
+        }
+        if (!pending.gatewayUrl) {
+          await tx.payment.updateMany({
+            where: { id: pending.id, status: 'PENDING' },
+            data: { gatewayUrl: paymentUrl },
+          });
+        }
+        return { paymentUrl };
+      }
+      const now = new Date();
+      const txnRef = `${order.id}T${now.getTime()}`;
+      const paymentUrl = this.vnpay.buildPaymentUrl({
+        txnRef, amount: order.total, orderInfo: `Thanh toan don hang ${orderCode}`,
+        ipAddr, bankCode, now,
+      });
+      await tx.payment.create({
+        data: {
+          orderId: order.id,
+          idempotencyKey: `vnpay:${txnRef}`,
+          amount: order.total,
+          method: 'VNPAY',
+          status: 'PENDING',
+          gatewayUrl: paymentUrl,
+          createdAt: now,
+        },
+      });
+      return { paymentUrl };
     });
+  }
 
-    return { paymentUrl };
+  async reconcilePayment(userId: number, orderCode: string, ipAddr: string) {
+    const order = await this.findOrderByCode(orderCode);
+    if (!order) throw new NotFoundException('Đơn hàng không tồn tại');
+    if (order.userId !== userId) {
+      throw new ForbiddenException('Bạn không có quyền kiểm tra thanh toán đơn này');
+    }
+    const payments = await this.prisma.payment.findMany({
+      where: { orderId: order.id, method: 'VNPAY', status: 'PENDING' },
+      orderBy: { createdAt: 'asc' },
+    });
+    for (const payment of payments) {
+      const txnRef = payment.idempotencyKey.slice('vnpay:'.length);
+      const transactionDate = payment.gatewayUrl
+        ? new URL(payment.gatewayUrl).searchParams.get('vnp_CreateDate')
+        : VnpayService.formatDate(this.attemptStartedAt(payment.idempotencyKey));
+      if (!transactionDate || !/^\d{14}$/.test(transactionDate)) {
+        throw new ConflictException('Thiếu thời gian giao dịch VNPAY, vui lòng liên hệ quán.');
+      }
+      const result = await this.vnpay.queryTransaction(txnRef, transactionDate, ipAddr);
+      if (result.vnp_TransactionStatus !== '00' && result.vnp_TransactionStatus !== '02') continue;
+      const confirmed = await this.confirmPayment({
+        ...result,
+        // QueryDr's ResponseCode describes the query, not the payment.
+        vnp_ResponseCode: result.vnp_TransactionStatus === '00' ? '00' : '99',
+      });
+      if (confirmed.RspCode !== '00' && confirmed.RspCode !== '02') {
+        throw new ConflictException('Kết quả thanh toán không khớp đơn hàng, vui lòng liên hệ quán.');
+      }
+    }
+    const current = await this.prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    const pending = await this.prisma.payment.count({
+      where: { orderId: order.id, status: 'PENDING' },
+    }) > 0;
+    return {
+      orderCode,
+      status: current.status,
+      pending,
+      message: pending
+        ? 'VNPAY chưa xác nhận kết quả cuối cùng. Bạn có thể mở lại lượt thanh toán còn hạn hoặc kiểm tra lại sau.'
+        : current.status === 'PAYMENT_FAILED'
+          ? 'VNPAY xác nhận giao dịch thất bại. Bạn có thể hủy hoặc thanh toán lại.'
+          : current.status === 'PAID'
+            ? 'VNPAY xác nhận thanh toán thành công.'
+            : 'Đã cập nhật trạng thái đơn hàng.',
+    };
+  }
+
+  private attemptStartedAt(idempotencyKey: string): Date {
+    const match = /^vnpay:\d+T(\d+)$/.exec(idempotencyKey);
+    const date = new Date(match ? Number(match[1]) : NaN);
+    if (!Number.isFinite(date.getTime())) {
+      throw new ConflictException('Mã giao dịch VNPAY không hợp lệ, vui lòng liên hệ quán.');
+    }
+    return date;
   }
 
   /** IPN: VNPAY gọi server-to-server để báo kết quả thanh toán. */
@@ -162,7 +264,7 @@ export class VnpayPaymentService {
     const alreadyRecorded = await this.prisma.payment.findUnique({
       where: { idempotencyKey },
     });
-    if (alreadyRecorded || order.status === 'PAID') {
+    if ((alreadyRecorded && alreadyRecorded.status !== 'PENDING') || order.status === 'PAID') {
       return { RspCode: '02', Message: 'Order already confirmed' };
     }
     if (order.status !== 'PENDING' && order.status !== 'PAYMENT_FAILED') {
@@ -171,37 +273,46 @@ export class VnpayPaymentService {
 
     const success =
       params.vnp_ResponseCode === '00' && params.vnp_TransactionStatus === '00';
-
-    if (!success) {
-      // Không lưu Payment cho giao dịch thất bại, chỉ đánh dấu đơn để khách thử lại
-      await this.prisma.order.updateMany({
-        where: { id: order.id, status: 'PENDING' },
-        data: { status: 'PAYMENT_FAILED' },
-      });
-      return { RspCode: '00', Message: 'Confirm Success' };
+    const failure = ['02', '09'].includes(params.vnp_TransactionStatus) &&
+      ['09', '10', '11', '12', '13', '24', '51', '65', '75', '79', '99'].includes(params.vnp_ResponseCode);
+    if (!success && !failure) {
+      return { RspCode: '99', Message: 'Payment outcome is not final' };
     }
 
     try {
       await this.prisma.$transaction(async (tx) => {
-        await tx.payment.create({
-          data: {
-            orderId: order.id,
-            idempotencyKey,
-            amount: paidAmount,
-            method: 'VNPAY',
-          },
-        });
-
         // Chỉ đổi trạng thái nếu đơn vẫn chưa PAID (tránh race giữa IPN và Return)
         const updated = await tx.order.updateMany({
           where: { id: order.id, status: { in: ['PENDING', 'PAYMENT_FAILED'] } },
-          data: { status: 'PAID' },
+          data: { status: success ? 'PAID' : 'PAYMENT_FAILED' },
         });
         if (updated.count === 0) {
           throw new ConflictException('Order already confirmed');
         }
 
-        const pointsEarned = Math.floor(order.total / 10000);
+        const data = {
+          orderId: order.id,
+          idempotencyKey,
+          amount: paidAmount,
+          method: 'VNPAY',
+          status: success ? 'PAID' : 'PAYMENT_FAILED',
+          transactionId: success ? params.vnp_TransactionNo ?? null : null,
+          reason: success ? null : (RESPONSE_MESSAGES[params.vnp_ResponseCode] ?? 'Giao dịch không thành công'),
+          loyaltyApplied: success && Math.floor(order.total / 10000) > 0,
+        };
+        if (alreadyRecorded) {
+          const payment = await tx.payment.updateMany({
+            where: { id: alreadyRecorded.id, status: 'PENDING' },
+            data,
+          });
+          if (payment.count === 0) {
+            throw new ConflictException('Payment already confirmed');
+          }
+        } else {
+          await tx.payment.create({ data });
+        }
+
+        const pointsEarned = success ? Math.floor(order.total / 10000) : 0;
         if (pointsEarned > 0) {
           await tx.user.update({
             where: { id: order.userId },
