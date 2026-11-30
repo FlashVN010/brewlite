@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { QuantityStepper } from '@/components/QuantityStepper';
 import { SizeSelector } from '@/components/SizeSelector';
@@ -28,6 +28,15 @@ function ProductDetailContent() {
   const [toppings, setToppings] = useState<ToppingOption[]>([]);
   const [quantity, setQuantity] = useState(1);
   const [addedToCart, setAddedToCart] = useState(false);
+  const toastTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimeout.current !== null) {
+        clearTimeout(toastTimeout.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isValidProductId) {
@@ -136,21 +145,40 @@ function ProductDetailContent() {
                   unitPrice: calcLineTotal(product, size, toppings, 1),
                   quantity,
                 });
+                if (toastTimeout.current !== null) {
+                  clearTimeout(toastTimeout.current);
+                }
                 setAddedToCart(true);
+                toastTimeout.current = setTimeout(() => {
+                  setAddedToCart(false);
+                  toastTimeout.current = null;
+                }, 2000);
               }}
               className="w-full py-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition"
             >
               Thêm vào giỏ
             </button>
-            {addedToCart && (
-              <p role="status" className="text-sm text-green-700">
-                Đã thêm vào giỏ hàng.{' '}
-                <Link href="/cart" className="font-semibold underline">
-                  Xem giỏ hàng
-                </Link>
-              </p>
-            )}
           </div>
+          {addedToCart && (
+            <div
+              role="status"
+              aria-atomic="true"
+              className="pointer-events-none fixed left-1/2 top-1/2 z-50 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl bg-black/75 px-6 py-7 text-center text-white shadow-xl"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 48 48"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                className="mx-auto mb-4 h-12 w-12"
+              >
+                <circle cx="24" cy="24" r="20" />
+                <path d="m14 24 7 7 13-14" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <p className="text-base font-medium">Đã thêm sản phẩm vào giỏ hàng</p>
+            </div>
+          )}
         </div>
       </div>
     </div>

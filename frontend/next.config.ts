@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  devIndicators: false,
   output: "standalone", // bắt buộc cho Dockerfile ở trên
   cacheComponents: true,
   partialPrefetching: true,

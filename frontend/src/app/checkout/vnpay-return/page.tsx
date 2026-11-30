@@ -102,8 +102,9 @@ export default function VnpayReturnPage() {
               </p>
             )}
             <p className="mt-3 text-sm text-gray-600">
-              Đơn hàng chưa bị trừ tiền. Bạn có thể đặt lại từ menu hoặc xem trạng thái trong
-              mục Đơn hàng của tôi.
+              Không nên thanh toán một đơn mới khi chưa rõ kết quả giao dịch này.
+              Vào Đơn hàng của tôi để thanh toán tiếp hoặc chọn Kiểm tra thanh toán
+              nếu giao dịch vẫn đang chờ kết quả.
             </p>
           </div>
         )}

@@ -6,8 +6,12 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import {
   AUTH_TOKEN_KEY,
+  cancelMyOrder,
+  canPayOrder,
   getMyOrders,
+  getMyProfile,
   OrderHistoryEntry,
+  reconcileVnpayPayment,
 } from '@/lib/api';
 
 const formatPrice = (price: number) =>
@@ -41,12 +45,83 @@ export default function OrderHistoryPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [ready, setReady] = useState(false);
+  const [cancellingId, setCancellingId] = useState<number | null>(null);
+  const [isStaff, setIsStaff] = useState(false);
+  const [cancelError, setCancelError] = useState<{ orderId: number; message: string } | null>(null);
+  const [checkingId, setCheckingId] = useState<number | null>(null);
+  const [paymentInfo, setPaymentInfo] = useState<{ orderId: number; message: string } | null>(null);
+
+  async function handleCheckPayment(order: OrderHistoryEntry) {
+    const token = window.sessionStorage.getItem(AUTH_TOKEN_KEY);
+    if (!token) {
+      router.replace('/login?next=/orders');
+      return;
+    }
+    setCheckingId(order.orderId);
+    setCancelError(null);
+    setPaymentInfo(null);
+    try {
+      const result = await reconcileVnpayPayment(token, order.code);
+      await loadOrders(token);
+      setPaymentInfo({ orderId: order.orderId, message: result.message });
+    } catch (failure) {
+      setCancelError({
+        orderId: order.orderId,
+        message: failure instanceof Error ? failure.message : 'Không thể kiểm tra thanh toán.',
+      });
+    } finally {
+      setCheckingId(null);
+    }
+  }
+
+  async function handleCancel(order: OrderHistoryEntry) {
+    const token = window.sessionStorage.getItem(AUTH_TOKEN_KEY);
+    if (!token) {
+      router.replace('/login?next=/orders');
+      return;
+    }
+    const confirmation = order.status === 'PAID'
+      ? `Hủy đơn ${order.code}, hoàn ${formatPrice(order.total)} và thu hồi điểm thưởng của đơn?`
+      : `Bạn có chắc muốn hủy đơn ${order.code}?`;
+    if (!window.confirm(confirmation)) {
+      return;
+    }
+    setCancellingId(order.orderId);
+    setCancelError(null);
+    try {
+      const result = await cancelMyOrder(token, order.orderId);
+      const refund = 'refundedAmount' in result ? result : null;
+      setOrders((current) => current.map((item) =>
+        item.orderId === result.orderId
+          ? {
+              ...item,
+              status: result.status,
+              canCancel: false,
+              payments: item.payments.map((payment) =>
+                refund && payment.status === 'PAID'
+                  ? { ...payment, status: 'REFUNDED', refundedAt: refund.refundedAt }
+                  : payment,
+              ),
+            }
+          : item,
+      ));
+    } catch (cancelFailure) {
+      setCancelError({
+        orderId: order.orderId,
+        message: cancelFailure instanceof Error ? cancelFailure.message : 'Không thể hủy đơn hàng.',
+      });
+    } finally {
+      setCancellingId(null);
+    }
+  }
 
   const loadOrders = useCallback(async (token: string) => {
     setLoading(true);
     setError('');
     try {
-      setOrders(await getMyOrders(token));
+      const [orders, profile] = await Promise.all([getMyOrders(token), getMyProfile(token)]);
+      setOrders(orders);
+      setIsStaff(profile.role === 'STAFF');
     } catch (loadError) {
       setError(
         loadError instanceof Error
@@ -93,12 +168,22 @@ export default function OrderHistoryPage() {
               Lịch sử đơn hàng
             </h1>
           </div>
+          <nav className="flex flex-wrap justify-end gap-2">
+            {isStaff && (
+              <Link
+                href="/staff/orders"
+                className="rounded-full bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700"
+              >
+                Quản lý đơn
+              </Link>
+            )}
           <Link
             href="/cart"
             className="rounded-full border border-amber-200 px-4 py-2 text-sm font-medium text-amber-800 transition hover:bg-amber-50"
           >
             Giỏ hàng
           </Link>
+          </nav>
         </header>
 
         {error && (
@@ -138,6 +223,8 @@ export default function OrderHistoryPage() {
         {!error && orders.length > 0 && (
           <div className="space-y-4">
             {orders.map((order) => {
+              const paidPayment = order.payments.find((payment) => payment.status === 'PAID');
+              const refundedPayment = order.payments.find((payment) => payment.status === 'REFUNDED');
               const status = ORDER_STATUS[order.status] ?? {
                 label: order.status,
                 className: 'bg-gray-100 text-gray-700',
@@ -197,23 +284,68 @@ export default function OrderHistoryPage() {
 
                   <footer className="flex flex-wrap items-end justify-between gap-3 border-t border-gray-100 bg-amber-50/50 px-5 py-4">
                     <div className="text-sm text-gray-600">
-                      {order.payments.length > 0 ? (
+                      {refundedPayment ? (
                         <p>
-                          Thanh toán bằng {order.payments[0].method}
-                          {' · '}
-                          {formatDate(order.payments[0].createdAt)}
+                          Đã hoàn {formatPrice(refundedPayment.amount)}
+                          {refundedPayment.refundedAt && ` · ${formatDate(refundedPayment.refundedAt)}`}
                         </p>
+                      ) : paidPayment ? (
+                        <p>
+                          Thanh toán bằng {paidPayment.method}
+                          {' · '}
+                          {formatDate(paidPayment.createdAt)}
+                        </p>
+                      ) : order.payments.some((payment) => payment.status === 'PENDING') ? (
+                        <p>Đang chờ kết quả thanh toán</p>
                       ) : (
                         <p>Chưa có giao dịch thanh toán</p>
                       )}
                     </div>
-                    <p className="text-right font-semibold text-gray-900">
+                    <div className="flex flex-wrap items-center justify-end gap-3">
+                      <p className="text-right font-semibold text-gray-900">
                       Tổng cộng{' '}
                       <span className="ml-1 text-lg text-amber-700">
                         {formatPrice(order.total)}
                       </span>
-                    </p>
+                      </p>
+                      {canPayOrder(order) && cancellingId === null && checkingId === null && (
+                        <Link
+                          href={`/checkout?order=${encodeURIComponent(order.code)}`}
+                          className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-amber-700"
+                        >
+                          Thanh toán tiếp
+                        </Link>
+                      )}
+                      {order.payments.some((payment) => payment.method === 'VNPAY' && payment.status === 'PENDING') && (
+                        <button
+                          type="button"
+                          disabled={checkingId !== null || cancellingId !== null}
+                          onClick={() => void handleCheckPayment(order)}
+                          className="rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                        >
+                          {checkingId === order.orderId ? 'Đang kiểm tra...' : 'Kiểm tra thanh toán'}
+                        </button>
+                      )}
+                      {order.canCancel && (
+                        <button
+                          type="button"
+                          disabled={cancellingId !== null || checkingId !== null}
+                          onClick={() => void handleCancel(order)}
+                          className="rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-700 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {cancellingId === order.orderId
+                            ? 'Đang hủy...'
+                            : 'Hủy đơn'}
+                        </button>
+                      )}
+                    </div>
                   </footer>
+                  {cancelError?.orderId === order.orderId && (
+                    <p role="alert" className="px-5 py-3 text-sm text-red-700">{cancelError.message}</p>
+                  )}
+                  {paymentInfo?.orderId === order.orderId && (
+                    <p role="status" className="px-5 py-3 text-sm text-amber-800">{paymentInfo.message}</p>
+                  )}
                 </article>
               );
             })}
